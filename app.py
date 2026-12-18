@@ -105,43 +105,49 @@ def lam_sach_so(val):
 def format_tien(val):
   return f"{int(round(val)):,}".replace(",", ".")
 
+def xac_dinh_loai_phu_luc(text_upper: str) -> str:
+  # Kiểm tra từ số La Mã dài đến ngắn để tránh nhầm lẫn (XX trước X, XVIII trước I...)
+  if "PHỤ LỤC XX" in text_upper or "PL XX" in text_upper or "PL20" in text_upper:
+    return "PL_XX"
+  if (
+      "PHỤ LỤC XVIII" in text_upper
+      or "PL XVIII" in text_upper
+      or "PL18" in text_upper
+  ):
+    return "PL_XVIII"
+  if (
+      "PHỤ LỤC XII" in text_upper
+      or "PL XII" in text_upper
+      or "PL12" in text_upper
+  ):
+    return "PL_XII"
+  if "PHỤ LỤC IX" in text_upper or "PL IX" in text_upper or "PL9" in text_upper:
+    return "PL_IX"
+  if "PHỤ LỤC II" in text_upper or "PL II" in text_upper or "PL2" in text_upper:
+    return "PL_II"
+  if "PHỤ LỤC I" in text_upper or "PL I" in text_upper or "PL1" in text_upper:
+    return "PL_I"
+  return "KHAC"
+
 def doc_phu_luc_tu_upload(files) -> dict:
   du_lieu = {}
   for f in files:
-    # Đọc tất cả các sheet trong file Excel đề phòng dữ liệu nằm ở sheet 2
     xls = pd.ExcelFile(f)
     for sheet_name in xls.sheet_names:
       df_raw = pd.read_excel(xls, sheet_name=sheet_name, header=None)
       if df_raw.empty:
         continue
       tieu_de = (
-          " ".join(df_raw.iloc[:6].fillna("").astype(str).values.flatten())
+          " ".join(df_raw.iloc[:8].fillna("").astype(str).values.flatten())
           .upper()
       )
-      ten_file_upper = f.name.upper()
-      nguon_nhan_dien = tieu_de + " " + ten_file_upper
-
-      loai_pl = "KHAC"
-      if "PHỤ LỤC XX" in nguon_nhan_dien or "PL XX" in nguon_nhan_dien:
-        loai_pl = "PL_XX"
-      elif (
-          "PHỤ LỤC XVIII" in nguon_nhan_dien or "PL XVIII" in nguon_nhan_dien
-      ):
-        loai_pl = "PL_XVIII"
-      elif "PHỤ LỤC XII" in nguon_nhan_dien or "PL XII" in nguon_nhan_dien:
-        loai_pl = "PL_XII"
-      elif "PHỤ LỤC IX" in nguon_nhan_dien or "PL IX" in nguon_nhan_dien:
-        loai_pl = "PL_IX"
-      elif "PHỤ LỤC II" in nguon_nhan_dien or "PL II" in nguon_nhan_dien:
-        loai_pl = "PL_II"
-      elif "PHỤ LỤC I" in nguon_nhan_dien or "PL I" in nguon_nhan_dien:
-        loai_pl = "PL_I"
+      nguon_nhan_dien = f"{tieu_de} {f.name.upper()} {sheet_name.upper()}"
+      loai_pl = xac_dinh_loai_phu_luc(nguon_nhan_dien)
 
       for _, row in df_raw.iterrows():
-        # Quét 3 cột đầu tiên để tìm mã CSKCB 5 chữ số (tránh trường hợp cột 0 là STT)
         ma_tim_thay = None
         col_ma_idx = 0
-        for c_idx in range(min(3, len(row))):
+        for c_idx in range(min(4, len(row))):
           val_str = str(row[c_idx]).strip().split(".")[0]
           if val_str.isdigit() and len(val_str) == 5:
             ma_tim_thay = val_str
@@ -157,19 +163,21 @@ def doc_phu_luc_tu_upload(files) -> dict:
             )
             du_lieu[ma_tim_thay] = {"ten_cskcb": ten_cs}
 
-          # Tự động dịch chuyển chỉ số cột theo vị trí cột Mã CSKCB
+          # Nếu chưa nhận diện được loại phụ lục ở tiêu đề, mặc định coi là Phụ lục II (hoặc I) nếu có số liệu
+          if loai_pl == "KHAC":
+            loai_pl = "PL_II"
+
           offset = col_ma_idx
           if loai_pl in ["PL_I", "PL_II", "PL_IX", "PL_XII"]:
             cpbq = lam_sach_so(row[9 + offset]) if len(row) > 9 + offset else 0
             cl_tq = (
                 lam_sach_so(row[13 + offset]) if len(row) > 13 + offset else 0
             )
-            # Quét các cột cuối dòng để bắt chữ "Tăng cao" / "Tăng rất cao"
             dong_text = " ".join(row.fillna("").astype(str).values).upper()
             cb_text = (
                 "Tăng rất cao"
                 if ("RẤT CAO" in dong_text or "RAT CAO" in dong_text)
-                else ("Tăng cao" if "TĂNG CAO" in dong_text else "")
+                else ("Tăng cao" if "TĂNG CAO" in dong_text else "Tăng cao")
             )
             du_lieu[ma_tim_thay][loai_pl] = {
                 "cpbq": format_tien(cpbq),
@@ -216,6 +224,11 @@ def xoa_vien_bang(table):
     borders.append(edge)
   tblPr.append(borders)
 
+def cam_ngat_trang_bang(table):
+  for row in table.rows:
+    trPr = row._tr.get_or_add_trPr()
+    trPr.append(OxmlElement("w:cantSplit"))
+
 def tao_header(doc, so_vb=None, trich_yeu=None):
   table = doc.add_table(rows=1, cols=2)
   table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -248,21 +261,26 @@ def doc_to_bytes(doc) -> bytes:
   buf.seek(0)
   return buf.getvalue()
 
+if uploaded_files:
+  du_lieu_xem_truoc = doc_phu_luc_tu_upload(uploaded_files)
+  if du_lieu_xem_truoc:
+    st.success(
+        "✅ Hệ thống đã đọc được dữ liệu của các mã CSKCB:"
+        f" **{', '.join(du_lieu_xem_truoc.keys())}**"
+    )
+    with st.expander("👁 Xem chi tiết số liệu hệ thống vừa đọc từ Excel"):
+      st.json(du_lieu_xem_truoc)
+  else:
+    st.error(
+        "⚠️ Không tìm thấy mã CSKCB 5 chữ số nào (như 25358, 25008, 25356)"
+        " trong các file Excel vừa tải lên!"
+    )
+
 if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", type="primary"):
   if not uploaded_files:
     st.warning("Vui lòng tải lên ít nhất 1 file Excel Phụ lục trước khi chạy!")
   else:
     du_lieu_pl = doc_phu_luc_tu_upload(uploaded_files)
-    if not du_lieu_pl:
-      st.warning(
-          "Không tìm thấy mã CSKCB 5 chữ số nào trong file Excel. Vui lòng kiểm"
-          " tra lại cấu trúc bảng!"
-      )
-    else:
-      st.info(
-          f"Đã nhận diện dữ liệu của các mã CSKCB: {', '.join(du_lieu_pl.keys())}"
-      )
-
     zip_buffer = io.BytesIO()
 
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -278,10 +296,10 @@ if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", typ
         doc_pt = docx.Document()
         for s in doc_pt.sections:
           s.top_margin, s.bottom_margin, s.left_margin, s.right_margin = (
-              Cm(2),
-              Cm(2),
+              Cm(2.0),
+              Cm(2.0),
               Cm(2.5),
-              Cm(2),
+              Cm(2.0),
           )
         tao_header(doc_pt)
         p_t = doc_pt.add_paragraph()
@@ -312,6 +330,7 @@ if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", typ
 
         tbl = doc_pt.add_table(rows=1, cols=2)
         tbl.style = "Table Grid"
+        cam_ngat_trang_bang(tbl)
         c1, c2 = tbl.cell(0, 0), tbl.cell(0, 1)
         c1.width, c2.width = Cm(9.5), Cm(7.0)
         set_font(
@@ -488,10 +507,11 @@ if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", typ
                   " với cùng kỳ năm trước."
               )
 
-          p_cb = doc_cv.add_paragraph()
-          p_cb.paragraph_format.first_line_indent = Cm(1.0)
-          p_cb.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
-          set_font(p_cb.add_run(" ".join(cau_van)), size=13)
+          if cau_van:
+            p_cb = doc_cv.add_paragraph()
+            p_cb.paragraph_format.first_line_indent = Cm(1.0)
+            p_cb.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+            set_font(p_cb.add_run(" ".join(cau_van)), size=13)
 
           if "PL_XX" in d:
             p_dn = doc_cv.add_paragraph()
@@ -511,7 +531,6 @@ if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", typ
             p_m3.add_run("3. Nội dung đề nghị thực hiện:"), size=13, bold=True
         )
 
-        # Tách làm 2 đoạn văn riêng biệt để không bị giãn chữ khi căn đều
         p_m3_1 = doc_cv.add_paragraph()
         p_m3_1.paragraph_format.first_line_indent = Cm(1.0)
         p_m3_1.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
@@ -528,6 +547,7 @@ if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", typ
         p_m3_2 = doc_cv.add_paragraph()
         p_m3_2.paragraph_format.first_line_indent = Cm(1.0)
         p_m3_2.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        p_m3_2.paragraph_format.keep_with_next = True
         set_font(
             p_m3_2.add_run(
                 "Đơn vị phải gửi văn bản thuyết minh về Bảo hiểm xã hội cơ sở"
@@ -541,11 +561,13 @@ if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", typ
             size=13,
         )
 
-        # Chống tách trang phần chữ ký
+        # Khóa chống ngắt trang tuyệt đối cho khối chữ ký
         tbl_s = doc_cv.add_table(rows=1, cols=2)
         xoa_vien_bang(tbl_s)
+        cam_ngat_trang_bang(tbl_s)
         c_nn, c_ky = tbl_s.cell(0, 0), tbl_s.cell(0, 1)
         c_nn.width, c_ky.width = Cm(8.5), Cm(8.0)
+
         p_nn = c_nn.paragraphs[0]
         p_nn.paragraph_format.keep_together = True
         set_font(
@@ -557,6 +579,7 @@ if st.button("🚀 TẠO PHIẾU TRÌNH & CÔNG VĂN (TẢI VỀ FILE ZIP)", typ
             ),
             size=10,
         )
+
         p_ky = c_ky.paragraphs[0]
         p_ky.alignment = WD_ALIGN_PARAGRAPH.CENTER
         p_ky.paragraph_format.keep_together = True
